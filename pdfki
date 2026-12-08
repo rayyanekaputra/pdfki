@@ -1,0 +1,276 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "pikepdf>=10",
+#     "pillow>=10",
+# ]
+# ///
+"""pdfki: a personal PDF toolkit. Only `compress` exists for now."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import io
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pikepdf
+from PIL import Image
+
+SUFFIX = ".pdfki.pdf"
+MIN_IMAGE_SIDE = 64  # skip tiny images (icons, bullets); not worth it
+
+
+# ---------------------------------------------------------------- parsing
+
+
+def parse_quality(text: str) -> int:
+    m = re.fullmatch(r"\s*(\d{1,3})\s*%?\s*", text)
+    if not m or not 1 <= int(m.group(1)) <= 100:
+        raise argparse.ArgumentTypeError(f"invalid quality {text!r} (use 1-100, e.g. 80 or 80%)")
+    return int(m.group(1))
+
+
+_UNITS = {"": 1, "B": 1, "K": 1024, "KB": 1024, "M": 1024**2, "MB": 1024**2, "G": 1024**3, "GB": 1024**3}
+
+
+def parse_size(text: str) -> int:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([KMG]?B?)\s*", text.upper())
+    if not m:
+        raise argparse.ArgumentTypeError(f"invalid size {text!r} (e.g. 1MB, 500KB)")
+    return int(float(m.group(1)) * _UNITS[m.group(2)])
+
+
+def human(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return str(n)
+
+
+# ---------------------------------------------------------------- compression
+
+
+def dpi_for_quality(quality: int) -> int:
+    """Target max image DPI, derived from quality."""
+    if quality >= 90:
+        return 300
+    if quality >= 70:
+        return 200
+    if quality >= 50:
+        return 150
+    if quality >= 30:
+        return 110
+    return 80
+
+
+def _page_size_inches(page: pikepdf.Page) -> tuple[float, float]:
+    box = [float(v) for v in page.mediabox]
+    return abs(box[2] - box[0]) / 72, abs(box[3] - box[1]) / 72
+
+
+def _recompress_image(obj: pikepdf.Stream, quality: int, max_dpi: int, page_in: tuple[float, float]) -> bool:
+    """Re-encode one image XObject as JPEG. Returns True if replaced."""
+    if obj.get("/ImageMask", False) or obj.get("/BitsPerComponent", 8) == 1:
+        return False  # stencil / bilevel (CCITT, JBIG2): JPEG makes them worse
+    w, h = int(obj.get("/Width", 0)), int(obj.get("/Height", 0))
+    if min(w, h) < MIN_IMAGE_SIDE:
+        return False
+
+    try:
+        pil = pikepdf.PdfImage(obj).as_pil_image()
+    except Exception:
+        return False  # unsupported encoding/colorspace; leave as is
+
+    if pil.mode in ("1", "L", "LA", "I", "I;16", "F"):
+        pil, colorspace = pil.convert("L"), pikepdf.Name.DeviceGray
+    else:
+        pil, colorspace = pil.convert("RGB"), pikepdf.Name.DeviceRGB
+
+    # The image can't be larger than the page, so this is the lowest DPI it could
+    # be shown at. Downsampling against it never drops below max_dpi on paper.
+    pw, ph = page_in
+    if pw > 0 and ph > 0:
+        dpi = max(w / pw, h / ph)
+        if dpi > max_dpi * 1.1:
+            scale = max_dpi / dpi
+            pil = pil.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+
+    buf = io.BytesIO()
+    pil.save(buf, format="JPEG", quality=quality, optimize=True)
+    data = buf.getvalue()
+
+    if len(data) >= len(obj.read_raw_bytes()):
+        return False  # don't make it bigger
+
+    obj.write(data, filter=pikepdf.Name.DCTDecode)
+    obj.Width, obj.Height = pil.width, pil.height
+    obj.ColorSpace = colorspace
+    obj.BitsPerComponent = 8
+    for key in ("/DecodeParms", "/Decode"):
+        if key in obj:
+            del obj[key]
+    return True
+
+
+def compress_bytes(src: Path, quality: int, images: bool = True) -> bytes:
+    """Compress a PDF and return the result in memory."""
+    max_dpi = dpi_for_quality(quality)
+    with pikepdf.open(src) as pdf:
+        if images:
+            seen: set[tuple[int, int]] = set()
+            for page in pdf.pages:
+                page_in = _page_size_inches(page)
+                for img in page.get_images().values():
+                    key = img.objgen
+                    if key in seen or key == (0, 0):
+                        continue
+                    seen.add(key)
+                    _recompress_image(img, quality, max_dpi, page_in)
+        pdf.remove_unreferenced_resources()
+        if "/Metadata" in pdf.Root:
+            del pdf.Root.Metadata
+        out = io.BytesIO()
+        pdf.save(
+            out,
+            compress_streams=True,
+            recompress_flate=True,
+            object_stream_mode=pikepdf.ObjectStreamMode.generate,
+        )
+        return out.getvalue()
+
+
+def compress_to_size(src: Path, target: int) -> tuple[bytes, int, bool]:
+    """Binary-search the highest quality that fits. Returns (data, quality, fits)."""
+    lo, hi = 5, 95
+    best: tuple[bytes, int] | None = None
+    smallest: tuple[bytes, int] | None = None
+    while lo <= hi:
+        q = (lo + hi) // 2
+        data = compress_bytes(src, q)
+        if smallest is None or len(data) < len(smallest[0]):
+            smallest = (data, q)
+        if len(data) <= target:
+            best = (data, q)
+            lo = q + 1
+        else:
+            hi = q - 1
+    if best:
+        return best[0], best[1], True
+    assert smallest is not None
+    return smallest[0], smallest[1], False
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def expand_inputs(patterns: list[str]) -> list[Path]:
+    files: list[Path] = []
+    for p in patterns:
+        matches = [p] if Path(p).exists() else sorted(glob.glob(p))
+        if not matches:
+            print(f"pdfki: no such file: {p}", file=sys.stderr)
+        files.extend(Path(m) for m in matches)
+    seen, unique = set(), []
+    for f in files:
+        if f.resolve() not in seen:
+            seen.add(f.resolve())
+            unique.append(f)
+    return unique
+
+
+def output_path(src: Path, out: str | None, many: bool) -> Path:
+    default_name = src.name[: -len(".pdf")] + SUFFIX if src.name.lower().endswith(".pdf") else src.name + SUFFIX
+    if out is None:
+        return src.with_name(default_name)
+    o = Path(out)
+    if many or out.endswith(("/", "\\")) or o.is_dir():
+        o.mkdir(parents=True, exist_ok=True)
+        return o / src.name
+    return o
+
+
+def cmd_compress(args: argparse.Namespace) -> int:
+    files = expand_inputs(args.files)
+    skipped = [f for f in files if f.name.endswith(SUFFIX)]
+    files = [f for f in files if not f.name.endswith(SUFFIX)]
+    for f in skipped:
+        print(f"skip  {f} (already a pdfki output)")
+    if not files:
+        print("pdfki: nothing to compress", file=sys.stderr)
+        return 1
+
+    many = len(files) > 1
+    failures = 0
+    total_in = total_out = 0
+
+    for src in files:
+        dst = output_path(src, args.output, many)
+        if dst.resolve() == src.resolve():
+            print(f"error {src}: output would overwrite the input", file=sys.stderr)
+            failures += 1
+            continue
+        try:
+            before = src.stat().st_size
+            note = ""
+            if args.size_max is not None:
+                data, q, fits = compress_to_size(src, args.size_max)
+                note = f"q={q}" + ("" if fits else f", WARNING: couldn't reach {human(args.size_max)}")
+            else:
+                data = compress_bytes(src, args.quality, images=not args.no_images)
+                note = f"q={args.quality}"
+
+            if len(data) >= before:
+                data = src.read_bytes()
+                note = "no savings, kept original"
+            dst.write_bytes(data)
+        except pikepdf.PasswordError:
+            print(f"error {src}: encrypted PDF (password required)", file=sys.stderr)
+            failures += 1
+            continue
+        except Exception as e:  # noqa: BLE001
+            print(f"error {src}: {e}", file=sys.stderr)
+            failures += 1
+            continue
+
+        after = len(data)
+        total_in += before
+        total_out += after
+        pct = (1 - after / before) * 100 if before else 0
+        print(f"ok    {src} -> {dst}  {human(before)} -> {human(after)} (-{pct:.0f}%)  [{note}]")
+
+    if many and total_in:
+        pct = (1 - total_out / total_in) * 100
+        print(f"total {human(total_in)} -> {human(total_out)} (-{pct:.0f}%)")
+    return 1 if failures else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pdfki", description="Personal PDF toolkit.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    c = sub.add_parser("compress", help="compress PDF files")
+    c.add_argument("files", nargs="+", help="PDF files or glob patterns")
+    mode = c.add_mutually_exclusive_group()
+    mode.add_argument("-q", "--quality", type=parse_quality, default=75,
+                      help="image quality 1-100, e.g. 80 or 80%% (default: 75)")
+    mode.add_argument("-s", "--size-max", type=parse_size, metavar="SIZE",
+                      help="target max size, e.g. 1MB; quality is picked automatically")
+    c.add_argument("--no-images", action="store_true",
+                   help="leave images untouched; only clean up structure")
+    c.add_argument("-o", "--output", metavar="PATH",
+                   help="output file, or directory when given several inputs "
+                        f"(default: <name>{SUFFIX} next to the input)")
+    c.set_defaults(func=cmd_compress)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
