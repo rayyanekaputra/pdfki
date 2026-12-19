@@ -73,7 +73,6 @@ pdfki extract *.pdf -o out/              # out/<stem>/ per PDF
 ## Open items (handoff, 2026-12-19)
 - **Indonesian root CA:** waiting for the owner to supply the official `Root CA Indonesia DS G1` certificate. Then check its fingerprint against an official source and bundle it (e.g. `src/pdfki/roots/`, loaded by default alongside the system list).
 - **Test files:** the e-meterai signed sample PDF was removed from the folder; ask for a signed sample when testing signature changes. For quick tests, make a throwaway CA and signed PDF with `cryptography` + pyHanko in the scratchpad.
-- **.gitignore:** only `*.pdf` is ignored; the owner keeps other personal files (`.psd`, `.jpeg`) in the repo root. Never stage those; suggest ignoring them.
 - **Deferred:** `check --json`; grayscale/bilevel conversion for scans in `compress`; faster `--size-max` (it recompresses everything on each step).
 - **Next on the roadmap:** GUI (discuss the design first), then Windows.
 
@@ -96,7 +95,7 @@ src/pdfki/style.py       # ANSI colours + help formatter
 3. Windows support.
 
 ## Repo
-- `.gitignore` ignores `*.pdf` (test files are often personal documents; never commit them), `.venv/`, `dist/` and `__pycache__/`.
+- `.gitignore` ignores `*.pdf` (test files are often personal documents; never commit them), personal images (`*.psd`, `*.jpeg`, `*.jpg`), `.venv/`, `dist/` and `__pycache__/`.
 
 ## Principles
 
