@@ -1,0 +1,17 @@
+[project]
+name = "pdfki"
+version = "0.2.0"
+description = "A personal PDF toolkit (CLI)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pikepdf>=10",
+    "pillow>=10",
+]
+
+[project.scripts]
+pdfki = "pdfki.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"

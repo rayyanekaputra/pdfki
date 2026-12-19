@@ -8,7 +8,7 @@ pdfki is a personal PDF toolkit, built as a CLI. The long-term goal is a full su
 
 ## Status
 
-Early planning. The stack isn't decided yet (the leading option is Python with pikepdf and Pillow). Ask before you commit to one.
+`compress` is implemented and working. Stack (decided): Python 3.11+, pikepdf and Pillow, packaged as a uv project (see Layout below).
 
 ## `compress` command (decided)
 
@@ -29,9 +29,33 @@ pdfki compress berkas.pdf -o out.pdf
 - **DPI:** derived from quality, with no `--dpi` flag (90+ → 300, 70+ → 200, 50+ → 150, 30+ → 110, otherwise 80).
 
 ### Implementation
-- A single executable file, `pdfki`, with the shebang `#!/usr/bin/env -S uv run --script` and PEP 723 inline dependencies (pikepdf, pillow).
 - Skip images that are tiny, 1-bit or masks. Only replace an image when the new version is smaller.
 - `--size-max` binary-searches the quality from 5 to 95.
+
+### Help output
+- `pdfki` with no arguments prints the top-level help (exit 0).
+- The top-level help lists every command with a short summary of its options and a few examples, so users don't need to dig into subcommand help.
+- Each subcommand's help groups its options and ends with examples and notes (`RawDescriptionHelpFormatter`). Keep help text in sync whenever flags or behaviour change.
+- Colour (`style.py`, no dependency): headings bold yellow, flags bold cyan, metavars magenta, defaults and `# comments` dim, command names bold green; key guarantees bold. Result lines: `ok` green, `error` bold red, `WARNING` yellow, savings bold green. Colour only on a TTY; `NO_COLOR` or `TERM=dumb` turn it off, `FORCE_COLOR` turns it on. Python 3.14's native argparse colour is disabled so the look is consistent.
+
+## Layout
+```
+pyproject.toml           # uv project; entry point pdfki = pdfki.cli:main
+src/pdfki/cli.py         # argparse, commands, help text
+src/pdfki/common.py      # shared helpers (parse_quality, parse_size, human, expand_inputs)
+src/pdfki/compress.py    # compression engine
+src/pdfki/style.py       # ANSI colours + help formatter
+```
+- Develop: `uv run pdfki ...` (uv manages `.venv`). Add deps with `uv add`.
+- Install on PATH: `uv tool install --editable .`; remove: `uv tool uninstall pdfki`.
+
+## Roadmap
+1. Specialise in compress (and the `check` inspector). **Current.**
+2. GUI.
+3. Windows support.
+
+## Repo
+- `.gitignore` ignores `*.pdf` (test files are often personal documents; never commit them), `.venv/`, `dist/` and `__pycache__/`.
 
 ## Principles
 
@@ -43,6 +67,9 @@ pdfki compress berkas.pdf -o out.pdf
 
 ## Working style
 
-- The owner often works in "discussion mode". When they say so, talk the idea through and don't write code.
+- **Wait for "GO".** Don't build, edit code or restructure anything until the owner explicitly says "GO". An approved plan is not a GO. Read-only exploration and writing plans are fine before then.
+- The owner often works in "discussion mode". When they say so, talk the idea through and don't write code. Don't interrupt with question pop-ups; let them type.
+- **uv only.** Use uv for environments and packages (`uv run`, `uv add`, `uv sync`, `uv tool install`). Never use pip or create venvs by hand.
+- The current plan lives in `PLAN.md`.
 - Keep changes small and focused.
 - Update this file when decisions are made (stack, commands, layout).
