@@ -95,8 +95,15 @@ def _status(value: str, tone: str) -> str:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    from .check import inspect  # pyhanko is slow to import; only load it here
+    from .check import inspect, load_certs  # pyhanko is slow to import; only load it here
 
+    roots = []
+    for t in args.trust or []:
+        try:
+            roots += load_certs(Path(t))
+        except Exception as e:  # noqa: BLE001
+            _err("error", f"--trust {t}: not a readable certificate ({e})")
+            return 1
     files = expand_inputs(args.files)
     if not files:
         print("pdfki: nothing to check", file=sys.stderr)
@@ -106,7 +113,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         if i:
             print()
         try:
-            rep = inspect(src)
+            rep = inspect(src, roots)
         except Exception as e:  # noqa: BLE001
             _err("error", f"{src}: {e}")
             bad += 1
@@ -151,6 +158,7 @@ def _top_help() -> str:
 {heading("check examples:")}
   {cmd("pdfki check berkas.pdf")}
   {cmd("pdfki check *.pdf")}
+  {cmd("pdfki check berkas.pdf --trust rootca.crt")}
 
 run '{bold("pdfki <command> --help")}' for details.
 """
@@ -193,6 +201,7 @@ def _check_help() -> str:
 {heading("examples:")}
   {cmd("pdfki check berkas.pdf              # full report")}
   {cmd("pdfki check *.pdf                   # one report per file")}
+  {cmd("pdfki check berkas.pdf --trust rootca.crt  # also trust this root CA")}
   {cmd("pdfki check berkas.pdf | less -R    # page through it, keeping colour")}
 
 {heading("signature status:")}
@@ -204,6 +213,9 @@ def _check_help() -> str:
 
 {heading("notes:")}
   - {bold("never modifies")} the file. Checks run offline (no certificate fetching).
+  - identity is checked against the system trust list (/etc/ssl/certs, made for
+    websites, so most document-signing CAs aren't in it) plus any --trust roots.
+    Only pass --trust a root you got from its official source.
   - "revisions" above 1 means the file was edited after it was first saved.
   - a pasted image of a handwritten signature is not a digital signature.
   - exit code 1 if any signature is INVALID or a file can't be read, else 0.
@@ -259,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     k = sub.add_parser(
         "check",
         help="inspect PDFs: hashes, metadata, structure, signatures",
-        usage="pdfki check FILE...",
+        usage="pdfki check FILE... [--trust CERT]",
         description="Report what's inside one or more PDFs, and verify digital signatures.",
         epilog=_check_help(),
         formatter_class=Formatter,
@@ -267,6 +279,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     k.add_argument("files", nargs="+", metavar="FILE",
                    help="PDF files or glob patterns (e.g. *.pdf)")
+    k.add_argument("--trust", action="append", metavar="CERT",
+                   help="also trust this root certificate (PEM or DER); repeatable")
     k.set_defaults(func=cmd_check)
     return parser
 

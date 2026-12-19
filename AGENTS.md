@@ -39,8 +39,10 @@ pdfki check berkas.pdf            # full report
 pdfki check *.pdf                 # batch
 ```
 - Read-only report, sections: **File** (path, size, SHA-256 + MD5), **Metadata** (info dict, dates with time zone, XMP + mismatch flag), **Security** (encryption, permissions), **Structure** (version, linearized, pages/sizes, objects, object streams, revisions, images, fonts, form fields, attachments, JavaScript, annotations), **Signatures**.
-- Signatures are verified with pyHanko, offline (`allow_fetching=False`), default trust roots, no `--trust` flag. Two separate points: **integrity** (changed since signing?) and **identity** (CA trusted?). Untrusted identity is yellow, not a failure (e.g. Indonesian CAs/e-meterai aren't in the default list).
+- Signatures are verified with pyHanko, offline (`allow_fetching=False`), trust list = the OS's TLS roots (`/etc/ssl/certs`, made for websites) plus any `--trust CERT` (PEM/DER, repeatable). The identity line names the list it used. Two separate points: **integrity** (changed since signing?) and **identity** (CA trusted?). Untrusted identity is yellow, not a failure (e.g. Indonesian CAs/e-meterai aren't in the default list).
 - Status: VALID / VALID, UNTRUSTED / VALID, PARTIAL / INVALID. No signatures: "none" plus a hint that a visible signature may be a pasted image.
+- Bundling Indonesia's root (Root CA Indonesia DS G1, Kominfo/Komdigi) is wanted but on hold: only add it from the official source with a verified fingerprint, never from a copy embedded in a PDF or an unofficial mirror.
+- pyHanko's OS-trust fallback (`extra_trust_roots`) is deprecated; when it's removed, load the system bundle ourselves.
 - Exit code 1 if any signature is INVALID or a file is unreadable, else 0. Password-locked files show what's readable.
 - `check.py` returns a `Report` (sections of label/value/tone rows), so a future GUI or `--json` can reuse it. `--json` is deferred.
 - pyHanko is imported lazily inside `cmd_check` (slow import).

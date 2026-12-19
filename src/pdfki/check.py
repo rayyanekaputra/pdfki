@@ -288,7 +288,17 @@ def _sig_pages(pdf: pikepdf.Pdf) -> dict[str, int]:
     return pages
 
 
-def _signature_section(rep: Report, src: Path, pdf: pikepdf.Pdf | None) -> None:
+def load_certs(path: Path) -> list:
+    """Load X.509 certificates from a PEM (one or many) or DER file."""
+    from asn1crypto import pem, x509
+
+    data = path.read_bytes()
+    if pem.detect(data):
+        return [x509.Certificate.load(der) for _, _, der in pem.unarmor(data, multiple=True)]
+    return [x509.Certificate.load(data)]
+
+
+def _signature_section(rep: Report, src: Path, pdf: pikepdf.Pdf | None, extra_roots: list) -> None:
     sec = rep.section("Signatures")
     logging.getLogger("pyhanko").setLevel(logging.CRITICAL)
     logging.getLogger("pyhanko_certvalidator").setLevel(logging.CRITICAL)
@@ -310,17 +320,25 @@ def _signature_section(rep: Report, src: Path, pdf: pikepdf.Pdf | None) -> None:
                 pages = _sig_pages(pdf) if pdf is not None else {}
                 for n, sig in enumerate(sigs, 1):
                     _one_signature(rep, sec, n, sig, pages, validate_pdf_signature,
-                                   ValidationContext, SignatureValidationError)
+                                   _context(ValidationContext, extra_roots), SignatureValidationError,
+                                   bool(extra_roots))
         except Exception as e:  # noqa: BLE001
             sec.add("error", f"couldn't read signatures: {e}", "bad")
 
 
-def _one_signature(rep, sec, n, sig, pages, validate, VC, SVE) -> None:  # noqa: N803
+def _context(VC, extra_roots):  # noqa: N803
+    # Default trust list: the operating system's (web/TLS) roots. --trust adds to it.
+    if extra_roots:
+        return lambda: VC(allow_fetching=False, extra_trust_roots=extra_roots)
+    return lambda: VC(allow_fetching=False)
+
+
+def _one_signature(rep, sec, n, sig, pages, validate, make_vc, SVE, extra) -> None:  # noqa: N803
     obj = sig.sig_object
     name = sig.field_name or f"#{n}"
     sec.add(f"signature {n}", name + (f" (page {pages[name]})" if name in pages else ""), "head")
     try:
-        st = validate(sig, VC(allow_fetching=False))
+        st = validate(sig, make_vc())
     except SVE as e:
         rep.invalid_signature = True
         sec.add("status", f"INVALID ({e})", "bad")
@@ -359,8 +377,11 @@ def _one_signature(rep, sec, n, sig, pages, validate, VC, SVE) -> None:  # noqa:
         partial = True
         sec.add("coverage", f"PARTIAL ({cov.lower()})", "warn")
 
-    sec.add("identity", "trusted" if st.trusted else "not verified (signer's CA isn't in the trust list)",
-            "good" if st.trusted else "warn")
+    where = "system trust list" + (" + --trust" if extra else "")
+    if st.trusted:
+        sec.add("identity", f"trusted ({where})", "good")
+    else:
+        sec.add("identity", f"not verified (signer's CA isn't in the {where})", "warn")
 
     if not ok:
         rep.invalid_signature = True
@@ -376,7 +397,8 @@ def _one_signature(rep, sec, n, sig, pages, validate, VC, SVE) -> None:  # noqa:
 # ---------------------------------------------------------------- entry
 
 
-def inspect(src: Path) -> Report:
+def inspect(src: Path, extra_roots: list | None = None) -> Report:
+    extra_roots = extra_roots or []
     rep = Report(src)
     data = src.read_bytes()
     _file_section(rep, data)
@@ -384,7 +406,7 @@ def inspect(src: Path) -> Report:
         pdf = pikepdf.open(src)
     except pikepdf.PasswordError:
         rep.section("Security").add("encrypted", "yes, password required (rest of the report is locked)", "warn")
-        _signature_section(rep, src, None)
+        _signature_section(rep, src, None, extra_roots)
         return rep
     except Exception as e:  # noqa: BLE001
         rep.unreadable = True
@@ -394,5 +416,5 @@ def inspect(src: Path) -> Report:
         _metadata_section(rep, pdf)
         _security_section(rep, pdf)
         _structure_section(rep, pdf, data)
-        _signature_section(rep, src, pdf)
+        _signature_section(rep, src, pdf, extra_roots)
     return rep
