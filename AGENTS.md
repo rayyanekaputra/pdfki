@@ -4,11 +4,11 @@ Guidance for AI coding agents working on **pdfki**.
 
 ## Project
 
-pdfki is a personal PDF toolkit, built as a CLI. The long-term goal is a full suite of PDF tools (merge, split, OCR, and so on). The **current scope is `compress` and `check`** (an inspector). Don't add other features unless asked.
+pdfki is a personal PDF toolkit, built as a CLI. The long-term goal is a full suite of PDF tools (merge, split, OCR, and so on). The **current scope is `compress`, `check`** (an inspector) **and `extract`**. Don't add other features unless asked.
 
 ## Status
 
-`compress` and `check` are implemented and working. Stack (decided): Python 3.11+, pikepdf, Pillow and pyHanko, packaged as a uv project (see Layout below).
+`compress`, `check` and `extract` are implemented and working. Stack (decided): Python 3.11+, pikepdf, Pillow, pyHanko and pdfminer.six, packaged as a uv project (see Layout below).
 
 ## `compress` command (decided)
 
@@ -48,6 +48,22 @@ pdfki check berkas.pdf --trust rootca.crt   # also trust this root CA
 - `check.py` returns a `Report` (sections of label/value/tone rows), so a future GUI or `--json` can reuse it. `--json` is deferred.
 - pyHanko is imported lazily inside `cmd_check` (slow import).
 
+## `extract` command (decided)
+
+```
+pdfki extract berkas.pdf                 # text + attachments -> ./extracts/berkas/
+pdfki extract berkas.pdf --text          # or --attachments
+pdfki extract suspicious.pdf --list      # list attachments + full SHA-256, write nothing
+pdfki extract *.pdf -o out/              # out/<stem>/ per PDF
+```
+- Output: `./extracts/<stem>/` (`-o DIR` replaces `./extracts`), holding `<stem>.txt` (with `--- page N ---` separators) and `attachments/`. Never overwrite: an existing folder means `<stem>-2/` and so on. Nothing is created if there's nothing to extract.
+- Text uses pdfminer.six (imported lazily), page by page; a failing page is reported and skipped. Pages with no text are flagged as probably scanned.
+- Attachments come from the `/EmbeddedFiles` name tree **and** `/FileAttachment` page annotations, deduplicated.
+- **Hostile input is expected.** Names are sanitised (base name only, no control/Windows-reserved characters, `CON` and similar get a `_` prefix, max 200 characters, duplicates get `-2`). Files are written with exclusive create, `O_NOFOLLOW`, mode 600. Decoding stops past 512 MB.
+- **Defang:** `classify()` checks name and content (magic bytes, the zip listing, and a binwalk-style scan for a PE/ELF header at any offset); content wins. RISKY files are saved as `<name>.dontrun` and end with a closing warning ("Don't run them"). The RISKY categories: executables, scripts, shortcuts, Java/Android, macro Office files and all legacy OLE files, archives and disk images (never unpacked), nested PDFs, name/content mismatches, hidden executables. Note only: HTML/SVG/XML, RTF, unknown binaries.
+- Exit code 1 if a file is unreadable or password-locked, else 0. RISKY files don't affect it.
+- Deferred: OCR, `--password`, image extraction, unpacking archives, OLE macro parsing, a lower memory peak when hitting the 512 MB cap.
+
 ### Help output
 - `pdfki` with no arguments prints the top-level help (exit 0).
 - The top-level help lists every command with a short summary of its options and a few examples, so users don't need to dig into subcommand help.
@@ -68,13 +84,14 @@ src/pdfki/cli.py         # argparse, commands, help text
 src/pdfki/common.py      # shared helpers (parse_quality, parse_size, human, expand_inputs)
 src/pdfki/compress.py    # compression engine
 src/pdfki/check.py       # inspector engine (pikepdf + pyhanko)
+src/pdfki/extract.py     # text + attachment extraction, defanging (pdfminer.six)
 src/pdfki/style.py       # ANSI colours + help formatter
 ```
 - Develop: `uv run pdfki ...` (uv manages `.venv`). Add deps with `uv add`.
 - Install on PATH: `uv tool install --editable .`; remove: `uv tool uninstall pdfki`.
 
 ## Roadmap
-1. Specialise in compress (and the `check` inspector). **Current.**
+1. Specialise in compress (plus the `check` inspector and `extract`). **Current.**
 2. GUI.
 3. Windows support.
 

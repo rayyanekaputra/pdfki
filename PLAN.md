@@ -1,6 +1,6 @@
 # pdfki: `extract` command (text + attachments)
 
-> **Status: final** (2026-12-19), all decisions made, waiting for GO. The previous plan (uv project, colourful help, `check`) is done and lives in git history.
+> **Status: done** (2026-12-19). The previous plan (uv project, colourful help, `check`) is done and lives in git history.
 
 ## Context
 You want to get things out of a PDF: its **text**, and any **files embedded in it**. Part of the reason is triage: PDFs sometimes carry hidden payloads (executables, scripts, macro documents) as attachments. Pulling them out *safely*, without opening them, so they can be inspected or hashed is a valid use case. The command is designed around that.
