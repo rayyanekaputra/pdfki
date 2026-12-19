@@ -133,6 +133,91 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+# ---------------------------------------------------------------- extract
+
+
+def _pages(nums: list[int]) -> str:
+    return ", ".join(map(str, nums[:15])) + (" ..." if len(nums) > 15 else "")
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    from .extract import DEFANG, NOTE, RISKY, extract  # pdfminer is imported lazily inside
+
+    files = expand_inputs(args.files)
+    if not files:
+        print("pdfki: nothing to extract", file=sys.stderr)
+        return 1
+    both = not (args.text or args.attachments)
+    want_text, want_att = args.text or both, args.attachments or both
+    if args.list:
+        want_text, want_att = False, True
+
+    bad = 0
+    any_risky = False
+    pad = "      "
+    for src in files:
+        try:
+            r = extract(src, args.output, want_text, want_att, dry_run=args.list)
+        except pikepdf.PasswordError:
+            _err("error", f"{src}: encrypted PDF (password required)")
+            bad += 1
+            continue
+        except Exception as e:  # noqa: BLE001
+            _err("error", f"{src}: {e}")
+            bad += 1
+            continue
+
+        if args.list:
+            print(f"{bold(src)}  {dim(f'{r.pages} pages')}")
+        elif r.outdir:
+            print(f"{green('ok   ')} {src} {dim('->')} {bold(f'{r.outdir}/')}")
+        else:
+            print(f"{dim('skip ')} {src} {dim('(nothing to extract)')}")
+
+        if want_text:
+            if r.text_file:
+                print(f"{pad}{dim('text        ')} {r.text_pages}/{r.pages} pages, "
+                      f"{human(r.text_size)} {dim('->')} {r.text_file.name}")
+            else:
+                print(f"{pad}{dim('text        ')} {dim('none found')}")
+            if r.empty_pages:
+                which = "all pages have" if len(r.empty_pages) == r.pages else \
+                    f"page{'s' if len(r.empty_pages) > 1 else ''} {_pages(r.empty_pages)} {'have' if len(r.empty_pages) > 1 else 'has'}"
+                print(f"{pad}{' ' * 13}{yellow('WARNING:')} {which} no text "
+                      f"(scanned? OCR not supported yet)")
+            if r.failed_pages:
+                print(f"{pad}{' ' * 13}{yellow('WARNING:')} couldn't read page(s) {_pages(r.failed_pages)}")
+
+        if want_att:
+            n = len(r.attachments)
+            print(f"{pad}{dim('attachments ')} {n or dim('none')}{' found' if n else ''}")
+            width = max((len(a.saved_as or a.raw_name) for a in r.attachments), default=0)
+            for a in r.attachments:
+                shown = a.saved_as or a.raw_name
+                if a.error:
+                    print(f"{pad}  {shown}  {bold_red('error')} {a.error}")
+                    continue
+                h = a.sha256 if args.list else a.sha256[:12] + "…"
+                line = (f"{pad}  {shown:<{width}}  {human(a.size):>8}  {dim('sha256')} {h}  "
+                        f"{dim(f'({a.source})')}")
+                if a.verdict.level == RISKY:
+                    line += f"  {bold(yellow('RISKY:'))} {a.verdict.reason}"
+                    any_risky = True
+                elif a.verdict.level == NOTE:
+                    line += f"  {yellow('note:')} {a.verdict.reason}"
+                print(line)
+
+    if any_risky:
+        print()
+        if args.list:
+            print(bold(yellow("WARNING: risky files found (e.g. .exe). Don't run them. "
+                              f"Extracting would rename them with a {DEFANG} suffix.")))
+        else:
+            print(bold(yellow("WARNING: risky files found (e.g. .exe). Don't run them. "
+                              f"They were renamed with a {DEFANG} suffix.")))
+    return 1 if bad else 0
+
+
 # ---------------------------------------------------------------- help text
 
 
@@ -159,6 +244,16 @@ def _top_help() -> str:
   {cmd("pdfki check berkas.pdf")}
   {cmd("pdfki check *.pdf")}
   {cmd("pdfki check berkas.pdf --trust rootca.crt")}
+
+{heading("extract options:")}
+      {f("--text")}          text only
+      {f("--attachments")}   embedded files only (risky ones are renamed {bold(".dontrun")})
+      {f("--list")}          list attachments with SHA-256, write nothing
+  {f("-o, --output")} DIR    parent folder {dim("(default: ./extracts)")}
+
+{heading("extract examples:")}
+  {cmd("pdfki extract berkas.pdf          # -> extracts/berkas/")}
+  {cmd("pdfki extract suspicious.pdf --list")}
 
 run '{bold("pdfki <command> --help")}' for details.
 """
@@ -222,6 +317,43 @@ def _check_help() -> str:
 """
 
 
+def _extract_help() -> str:
+    return f"""\
+{heading("layout:")}
+  extracts/
+    berkas/
+      berkas.txt            {dim('# text, "--- page N ---" between pages')}
+      attachments/
+        invoice.xlsx
+        payload.exe{bold(".dontrun")}   {dim("# risky file, defanged")}
+
+{heading("examples:")}
+  {cmd("pdfki extract berkas.pdf                # text + attachments")}
+  {cmd("pdfki extract berkas.pdf --text         # text only")}
+  {cmd("pdfki extract berkas.pdf --attachments  # attachments only")}
+  {cmd("pdfki extract suspicious.pdf --list     # look before extracting")}
+  {cmd("pdfki extract *.pdf -o out/             # batch, into out/<name>/")}
+
+{heading("attachments are treated as hostile:")}
+  - found in the document's embedded-file list {bold("and")} in page paperclip annotations.
+  - each file is identified by its {bold("content")} (magic bytes), not just its name.
+  - {bold(yellow("RISKY"))} files are saved as {bold("<name>.dontrun")}: executables, scripts,
+    shortcuts, Java/Android, Office macros and legacy Office, archives and disk
+    images, nested PDFs, a name that lies about the content (foto.jpg that is
+    an .exe), and executables hidden inside another file.
+  - {yellow("note")} only: HTML/SVG/XML (may carry scripts), RTF, unknown binaries.
+  - {bold("nothing is ever executed or unpacked")}; files are saved without the exec
+    bit, names are sanitised, and decoding stops past 512 MB.
+  - {bold("Don't run extracted files you don't trust")}; look up the SHA-256 first
+    (e.g. on VirusTotal).
+
+{heading("notes:")}
+  - {bold("nothing is overwritten")}: if extracts/berkas/ exists, extracts/berkas-2/ is used.
+  - pages with no text are probably scans; OCR is not supported yet.
+  - exit code 1 if a file can't be read (or needs a password), else 0.
+"""
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -239,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=Formatter,
     )
     parser.add_argument("-V", "--version", action="version", version=f"pdfki {__version__}")
-    sub = parser.add_subparsers(dest="command", title="commands", metavar="{compress,check}")
+    sub = parser.add_subparsers(dest="command", title="commands", metavar="{compress,check,extract}")
 
     c = sub.add_parser(
         "compress",
@@ -282,6 +414,28 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--trust", action="append", metavar="CERT",
                    help="also trust this root certificate (PEM or DER); repeatable")
     k.set_defaults(func=cmd_check)
+
+    x = sub.add_parser(
+        "extract",
+        help="pull out text and embedded files (risky ones defanged)",
+        usage="pdfki extract FILE... [--text] [--attachments] [--list] [-o DIR]",
+        description="Extract the text and the attached files from one or more PDFs.",
+        epilog=_extract_help(),
+        formatter_class=Formatter,
+        **_NO_NATIVE,
+    )
+    x.add_argument("files", nargs="+", metavar="FILE",
+                   help="PDF files or glob patterns (e.g. *.pdf)")
+    what = x.add_argument_group("what to extract (default: both)")
+    what.add_argument("--text", action="store_true", help="text, one file per PDF")
+    what.add_argument("--attachments", action="store_true",
+                      help="embedded files; risky ones get a .dontrun suffix")
+    outg = x.add_argument_group("output")
+    outg.add_argument("-o", "--output", metavar="DIR",
+                      help="parent folder; each PDF gets DIR/<name>/ (default: ./extracts)")
+    outg.add_argument("--list", action="store_true",
+                      help="only list attachments (type, size, full SHA-256); write nothing")
+    x.set_defaults(func=cmd_extract)
     return parser
 
 
