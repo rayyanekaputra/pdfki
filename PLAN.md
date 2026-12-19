@@ -1,6 +1,6 @@
 # pdfki: set up the development foundation
 
-> **Status: done** (2026-12-19). Decisions: `--json` deferred; SHA-256 + MD5; default trust roots, no `--trust`.
+> **Status: done** (2026-12-19). Decisions: `--json` deferred; SHA-256 + MD5. Follow-up (also done): `check --trust CERT`; bundling Indonesia's root is on hold (see AGENTS.md, Open items).
 
 ## Context
 `compress` works, but pdfki is still a single `uv run --script` file that you have to call by path. You want:

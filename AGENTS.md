@@ -37,6 +37,7 @@ pdfki compress berkas.pdf -o out.pdf
 ```
 pdfki check berkas.pdf            # full report
 pdfki check *.pdf                 # batch
+pdfki check berkas.pdf --trust rootca.crt   # also trust this root CA
 ```
 - Read-only report, sections: **File** (path, size, SHA-256 + MD5), **Metadata** (info dict, dates with time zone, XMP + mismatch flag), **Security** (encryption, permissions), **Structure** (version, linearized, pages/sizes, objects, object streams, revisions, images, fonts, form fields, attachments, JavaScript, annotations), **Signatures**.
 - Signatures are verified with pyHanko, offline (`allow_fetching=False`), trust list = the OS's TLS roots (`/etc/ssl/certs`, made for websites) plus any `--trust CERT` (PEM/DER, repeatable). The identity line names the list it used. Two separate points: **integrity** (changed since signing?) and **identity** (CA trusted?). Untrusted identity is yellow, not a failure (e.g. Indonesian CAs/e-meterai aren't in the default list).
@@ -52,6 +53,13 @@ pdfki check *.pdf                 # batch
 - The top-level help lists every command with a short summary of its options and a few examples, so users don't need to dig into subcommand help.
 - Each subcommand's help groups its options and ends with examples and notes (`RawDescriptionHelpFormatter`). Keep help text in sync whenever flags or behaviour change.
 - Colour (`style.py`, no dependency): headings bold yellow, flags bold cyan, metavars magenta, defaults and `# comments` dim, command names bold green; key guarantees bold. Result lines: `ok` green, `error` bold red, `WARNING` yellow, savings bold green. Colour only on a TTY; `NO_COLOR` or `TERM=dumb` turn it off, `FORCE_COLOR` turns it on. Python 3.14's native argparse colour is disabled so the look is consistent.
+
+## Open items (handoff, 2026-12-19)
+- **Indonesian root CA:** waiting for the owner to supply the official `Root CA Indonesia DS G1` certificate. Then check its fingerprint against an official source and bundle it (e.g. `src/pdfki/roots/`, loaded by default alongside the system list).
+- **Test files:** the e-meterai signed sample PDF was removed from the folder; ask for a signed sample when testing signature changes. For quick tests, make a throwaway CA and signed PDF with `cryptography` + pyHanko in the scratchpad.
+- **.gitignore:** only `*.pdf` is ignored; the owner keeps other personal files (`.psd`, `.jpeg`) in the repo root. Never stage those; suggest ignoring them.
+- **Deferred:** `check --json`; grayscale/bilevel conversion for scans in `compress`; faster `--size-max` (it recompresses everything on each step).
+- **Next on the roadmap:** GUI (discuss the design first), then Windows.
 
 ## Layout
 ```
@@ -87,5 +95,6 @@ src/pdfki/style.py       # ANSI colours + help formatter
 - The owner often works in "discussion mode". When they say so, talk the idea through and don't write code. Don't interrupt with question pop-ups; let them type.
 - **uv only.** Use uv for environments and packages (`uv run`, `uv add`, `uv sync`, `uv tool install`). Never use pip or create venvs by hand.
 - The current plan lives in `PLAN.md`.
+- **Commit every change** as its own focused commit once it works. Stage files by name (never `git add -A` with personal files lying around).
 - Keep changes small and focused.
 - Update this file when decisions are made (stack, commands, layout).
