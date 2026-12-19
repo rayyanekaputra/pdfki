@@ -4,11 +4,11 @@ Guidance for AI coding agents working on **pdfki**.
 
 ## Project
 
-pdfki is a personal PDF toolkit, built as a CLI. The long-term goal is a full suite of PDF tools (merge, split, OCR, and so on). The **current scope is compression only**. Don't add other features unless asked.
+pdfki is a personal PDF toolkit, built as a CLI. The long-term goal is a full suite of PDF tools (merge, split, OCR, and so on). The **current scope is `compress` and `check`** (an inspector). Don't add other features unless asked.
 
 ## Status
 
-`compress` is implemented and working. Stack (decided): Python 3.11+, pikepdf and Pillow, packaged as a uv project (see Layout below).
+`compress` and `check` are implemented and working. Stack (decided): Python 3.11+, pikepdf, Pillow and pyHanko, packaged as a uv project (see Layout below).
 
 ## `compress` command (decided)
 
@@ -32,6 +32,19 @@ pdfki compress berkas.pdf -o out.pdf
 - Skip images that are tiny, 1-bit or masks. Only replace an image when the new version is smaller.
 - `--size-max` binary-searches the quality from 5 to 95.
 
+## `check` command (decided)
+
+```
+pdfki check berkas.pdf            # full report
+pdfki check *.pdf                 # batch
+```
+- Read-only report, sections: **File** (path, size, SHA-256 + MD5), **Metadata** (info dict, dates with time zone, XMP + mismatch flag), **Security** (encryption, permissions), **Structure** (version, linearized, pages/sizes, objects, object streams, revisions, images, fonts, form fields, attachments, JavaScript, annotations), **Signatures**.
+- Signatures are verified with pyHanko, offline (`allow_fetching=False`), default trust roots, no `--trust` flag. Two separate points: **integrity** (changed since signing?) and **identity** (CA trusted?). Untrusted identity is yellow, not a failure (e.g. Indonesian CAs/e-meterai aren't in the default list).
+- Status: VALID / VALID, UNTRUSTED / VALID, PARTIAL / INVALID. No signatures: "none" plus a hint that a visible signature may be a pasted image.
+- Exit code 1 if any signature is INVALID or a file is unreadable, else 0. Password-locked files show what's readable.
+- `check.py` returns a `Report` (sections of label/value/tone rows), so a future GUI or `--json` can reuse it. `--json` is deferred.
+- pyHanko is imported lazily inside `cmd_check` (slow import).
+
 ### Help output
 - `pdfki` with no arguments prints the top-level help (exit 0).
 - The top-level help lists every command with a short summary of its options and a few examples, so users don't need to dig into subcommand help.
@@ -44,6 +57,7 @@ pyproject.toml           # uv project; entry point pdfki = pdfki.cli:main
 src/pdfki/cli.py         # argparse, commands, help text
 src/pdfki/common.py      # shared helpers (parse_quality, parse_size, human, expand_inputs)
 src/pdfki/compress.py    # compression engine
+src/pdfki/check.py       # inspector engine (pikepdf + pyhanko)
 src/pdfki/style.py       # ANSI colours + help formatter
 ```
 - Develop: `uv run pdfki ...` (uv manages `.venv`). Add deps with `uv add`.

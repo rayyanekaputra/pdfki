@@ -11,8 +11,8 @@ import pikepdf
 from . import __version__
 from .common import expand_inputs, human, parse_quality, parse_size
 from .compress import SUFFIX, compress_bytes, compress_to_size, output_path
-from .style import (Formatter, bold, bold_green, bold_red, cmd, cyan, dim, green,
-                    heading, yellow)
+from .style import (Formatter, bold, bold_cyan, bold_green, bold_red, cmd, cyan, dim,
+                    green, heading, red, yellow)
 
 
 def _err(tag: str, msg: str) -> None:
@@ -84,6 +84,48 @@ def cmd_compress(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+# ---------------------------------------------------------------- check
+
+
+_TONE = {"good": green, "warn": yellow, "bad": bold_red, "dim": dim, "": str}
+
+
+def _status(value: str, tone: str) -> str:
+    return {"good": bold_green, "warn": lambda t: bold(yellow(t)), "bad": bold_red}.get(tone, bold)(value)
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    from .check import inspect  # pyhanko is slow to import; only load it here
+
+    files = expand_inputs(args.files)
+    if not files:
+        print("pdfki: nothing to check", file=sys.stderr)
+        return 1
+    bad = 0
+    for i, src in enumerate(files):
+        if i:
+            print()
+        try:
+            rep = inspect(src)
+        except Exception as e:  # noqa: BLE001
+            _err("error", f"{src}: {e}")
+            bad += 1
+            continue
+        print(bold_cyan(f"== {src}"))
+        for sec in rep.sections:
+            print(heading(sec.title))
+            for label, value, tone in sec.rows:
+                if tone == "head":
+                    print(f"  {bold(label)}  {bold(value)}")
+                    continue
+                indent = "    " if sec.title == "Signatures" and any(r[2] == "head" for r in sec.rows) else "  "
+                shown = _status(value, tone) if label == "status" else _TONE.get(tone, str)(value)
+                print(f"{indent}{dim(f'{label:<15}')}{shown}")
+        if rep.invalid_signature or rep.unreadable:
+            bad += 1
+    return 1 if bad else 0
+
+
 # ---------------------------------------------------------------- help text
 
 
@@ -101,6 +143,14 @@ def _top_help() -> str:
   {cmd("pdfki compress berkas.pdf -q 60")}
   {cmd("pdfki compress berkas.pdf --size-max 1MB")}
   {cmd("pdfki compress *.pdf -o out/")}
+
+{heading("check:")}
+  report on a PDF: hashes, metadata, structure, and digital signatures
+  (integrity + identity). Read-only.
+
+{heading("check examples:")}
+  {cmd("pdfki check berkas.pdf")}
+  {cmd("pdfki check *.pdf")}
 
 run '{bold("pdfki <command> --help")}' for details.
 """
@@ -130,6 +180,36 @@ def _compress_help() -> str:
 """
 
 
+def _check_help() -> str:
+    return f"""\
+{heading("report sections:")}
+  {bold("File")}        path, size, SHA-256 and MD5 hashes
+  {bold("Metadata")}    title, author, creator app, producer, created/modified dates, XMP
+  {bold("Security")}    encryption and permissions
+  {bold("Structure")}   PDF version, pages and sizes, objects, revisions, images,
+              fonts, form fields, attachments, JavaScript, annotations
+  {bold("Signatures")}  signer, time, reason, coverage, integrity and identity
+
+{heading("examples:")}
+  {cmd("pdfki check berkas.pdf              # full report")}
+  {cmd("pdfki check *.pdf                   # one report per file")}
+  {cmd("pdfki check berkas.pdf | less -R    # page through it, keeping colour")}
+
+{heading("signature status:")}
+  {bold_green("VALID")}             intact, covers the file, signer trusted
+  {bold(yellow("VALID, UNTRUSTED"))}  intact, but the signer's CA isn't in the trust list
+                    (common for local CAs such as Indonesia's; not a failure)
+  {bold(yellow("VALID, PARTIAL"))}    intact, but content was changed after signing
+  {bold_red("INVALID")}           the document changed since signing, or the signature is broken
+
+{heading("notes:")}
+  - {bold("never modifies")} the file. Checks run offline (no certificate fetching).
+  - "revisions" above 1 means the file was edited after it was first saved.
+  - a pasted image of a handwritten signature is not a digital signature.
+  - exit code 1 if any signature is INVALID or a file can't be read, else 0.
+"""
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -147,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=Formatter,
     )
     parser.add_argument("-V", "--version", action="version", version=f"pdfki {__version__}")
-    sub = parser.add_subparsers(dest="command", title="commands", metavar="{compress}")
+    sub = parser.add_subparsers(dest="command", title="commands", metavar="{compress,check}")
 
     c = sub.add_parser(
         "compress",
@@ -175,6 +255,19 @@ def build_parser() -> argparse.ArgumentParser:
                        help="output file, or directory when given several inputs "
                             f"(default: <name>{SUFFIX} next to each input)")
     c.set_defaults(func=cmd_compress)
+
+    k = sub.add_parser(
+        "check",
+        help="inspect PDFs: hashes, metadata, structure, signatures",
+        usage="pdfki check FILE...",
+        description="Report what's inside one or more PDFs, and verify digital signatures.",
+        epilog=_check_help(),
+        formatter_class=Formatter,
+        **_NO_NATIVE,
+    )
+    k.add_argument("files", nargs="+", metavar="FILE",
+                   help="PDF files or glob patterns (e.g. *.pdf)")
+    k.set_defaults(func=cmd_check)
     return parser
 
 

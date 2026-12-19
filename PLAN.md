@@ -1,5 +1,7 @@
 # pdfki: set up the development foundation
 
+> **Status: done** (2026-12-19). Decisions: `--json` deferred; SHA-256 + MD5; default trust roots, no `--trust`.
+
 ## Context
 `compress` works, but pdfki is still a single `uv run --script` file that you have to call by path. You want:
 - uv as the only environment and package manager, so no manual venvs and no pip;
