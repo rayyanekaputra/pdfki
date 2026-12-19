@@ -250,25 +250,85 @@ def cmd_compress(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pdfki", description="Personal PDF toolkit.")
-    sub = parser.add_subparsers(dest="command", required=True)
+TOP_HELP = f"""\
+compress options:
+  -q, --quality N     image quality 1-100, "80" or "80%" (default: 75)
+  -s, --size-max SIZE target size, e.g. 500KB, 1MB; picks the quality for you
+      --no-images     keep images as-is, only clean up structure
+  -o, --output PATH   output file (or directory for several inputs)
 
-    c = sub.add_parser("compress", help="compress PDF files")
-    c.add_argument("files", nargs="+", help="PDF files or glob patterns")
-    mode = c.add_mutually_exclusive_group()
-    mode.add_argument("-q", "--quality", type=parse_quality, default=75,
+examples:
+  pdfki compress berkas.pdf                 # -> berkas{SUFFIX}
+  pdfki compress berkas.pdf -q 60
+  pdfki compress berkas.pdf --size-max 1MB
+  pdfki compress *.pdf -o out/
+
+run 'pdfki <command> --help' for details.
+"""
+
+COMPRESS_HELP = f"""\
+examples:
+  pdfki compress berkas.pdf                   # -> berkas{SUFFIX}, quality 75
+  pdfki compress berkas.pdf --quality 80      # "80%" also works
+  pdfki compress berkas.pdf --size-max 1MB    # highest quality that fits
+  pdfki compress berkas.pdf --no-images       # lossless structure cleanup only
+  pdfki compress berkas.pdf -o kecil.pdf      # pick the output name
+  pdfki compress a.pdf b.pdf *.pdf -o out/    # batch into a directory
+
+quality -> image resolution:
+  90-100 -> 300 DPI    70-89 -> 200 DPI    50-69 -> 150 DPI
+  30-49  -> 110 DPI    1-29  ->  80 DPI
+
+notes:
+  - the input file is never overwritten.
+  - if the result would be bigger, the original is kept.
+  - --size-max searches quality 5-95; if the target can't be reached you
+    get the closest result and a warning.
+  - sizes accept B, KB, MB, GB (e.g. 800KB, 1.5MB).
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    fmt = argparse.RawDescriptionHelpFormatter
+    parser = argparse.ArgumentParser(
+        prog="pdfki",
+        usage="pdfki <command> [options] FILE...",
+        description="pdfki: personal PDF toolkit.",
+        epilog=TOP_HELP,
+        formatter_class=fmt,
+    )
+    sub = parser.add_subparsers(dest="command", title="commands", metavar="{compress}")
+
+    c = sub.add_parser(
+        "compress",
+        help="shrink PDFs (images + structure)",
+        usage="pdfki compress FILE... [-q N | -s SIZE] [--no-images] [-o PATH]",
+        description="Compress one or more PDFs. Images are downsampled and "
+                    "re-encoded, and the file structure is cleaned up.",
+        epilog=COMPRESS_HELP,
+        formatter_class=fmt,
+    )
+    c.add_argument("files", nargs="+", metavar="FILE",
+                   help="PDF files or glob patterns (e.g. *.pdf)")
+    mode = c.add_argument_group("quality (pick one)").add_mutually_exclusive_group()
+    mode.add_argument("-q", "--quality", type=parse_quality, default=75, metavar="N",
                       help="image quality 1-100, e.g. 80 or 80%% (default: 75)")
     mode.add_argument("-s", "--size-max", type=parse_size, metavar="SIZE",
-                      help="target max size, e.g. 1MB; quality is picked automatically")
-    c.add_argument("--no-images", action="store_true",
-                   help="leave images untouched; only clean up structure")
-    c.add_argument("-o", "--output", metavar="PATH",
-                   help="output file, or directory when given several inputs "
-                        f"(default: <name>{SUFFIX} next to the input)")
+                      help="max output size, e.g. 500KB or 1MB; "
+                           "quality is chosen automatically")
+    other = c.add_argument_group("other options")
+    other.add_argument("--no-images", action="store_true",
+                       help="leave images untouched; only remove unused objects/"
+                            "metadata and recompress streams")
+    other.add_argument("-o", "--output", metavar="PATH",
+                       help="output file, or directory when given several inputs "
+                            f"(default: <name>{SUFFIX} next to each input)")
     c.set_defaults(func=cmd_compress)
 
     args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
     return args.func(args)
 
 
